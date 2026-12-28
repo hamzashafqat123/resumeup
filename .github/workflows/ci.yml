@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: curl, mbstring, pcntl, pdo_pgsql, posix
+          coverage: none
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: |
+          composer install --no-interaction --no-progress --prefer-dist
+          npm ci
+
+      - name: Known vulnerabilities
+        run: composer audit
+
+      - name: Lint (Laravel Pint)
+        run: composer lint
+
+      - name: Static analysis (PHPStan)
+        run: composer analyse
+
+      - name: Tests against PostgreSQL 16
+        run: composer test
+        env:
+          RESUMEUP_TEST_DB_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start PostgreSQL, the server and the worker
+        run: docker compose up --build --detach --wait --wait-timeout 240
+
+      - name: The server keeps its promises
+        run: bash scripts/smoke.sh
+
+      - name: The server, and then PostgreSQL, is killed in the middle of an upload, and it arrives whole
+        run: |
+          host=http://127.0.0.1:8306
+          size=60000000
+          head -c $size /dev/urandom > file
+          path=$(curl -fsS -X POST "$host/api/uploads" -D - -o /dev/null -H 'Tus-Resumable: 1.0.0' -H "Upload-Length: $size" | tr -d '\r' | sed -n 's/^location: *//Ip')
+          stored() { curl -fsS "$host$path" | jq .offset; }
+          send() { # from
+            tail -c +$(($1 + 1)) file | curl -sS --max-time 200 -X PATCH "$host$path" -o /dev/null -w '%{http_code}\n' -H 'Tus-Resumable: 1.0.0' \
+              -H 'Content-Type: application/offset+octet-stream' -H "Upload-Offset: $1" -H 'Transfer-Encoding: chunked' -T - || true
+          }
+
+          for victim in server db; do
+            from=$(stored)
+            send "$from" > answer &
+            until [ "$(stored)" -ge $((from + 5000000)) ]; do sleep 0.1; done
+            confirmed=$(stored)
+            docker compose kill "$victim"
+            wait
+            test "$(cat answer)" != 204 # or the kill came too late to prove anything
+            docker compose up --detach --no-recreate --wait --wait-timeout 180
+            echo "$confirmed bytes were confirmed before the $victim died, $(stored) are there now"
+            test "$(stored)" -ge "$confirmed"
+            test "$(stored)" -lt $size
+          done
+
+          test "$(send "$(stored)")" = 204
+          test "$(curl -fsS "$host$path" | jq -r .sha256)" = "$(sha256sum < file | cut -d ' ' -f 1)"
+          curl -fsS "$host$path/content" | cmp - file
+
+      - name: Logs
+        if: always()
+        run: docker compose logs --tail 60

@@ -1,0 +1,19 @@
+# Dependencies, and the PostgreSQL that the scripts download
+/vendor
+/.local
+/node_modules
+
+# Written while running
+/.phpunit.cache
+/bootstrap/cache/*.php
+/storage/logs/*.log
+/storage/uploads
+/storage/framework/views/*.php
+/storage/framework/cache/data/*
+!/storage/framework/cache/data/.gitkeep
+*.mutation-backup
+
+# Local settings and editors
+.env
+/.idea
+/.vscode

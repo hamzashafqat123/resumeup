@@ -1,0 +1,14 @@
+.git
+.github
+.local
+.phpunit.cache
+.env
+vendor
+node_modules
+bench
+docs
+tests
+bootstrap/cache/*.php
+storage/logs/*.log
+storage/uploads
+storage/framework/views/*.php

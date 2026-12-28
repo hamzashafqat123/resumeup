@@ -1,0 +1,56 @@
+# The upload server with its demo page, a worker and PostgreSQL 16. Open http://localhost:8306
+x-app: &app
+  build: .
+  image: resumeup
+  init: true # so that the containers stop at once, and the demo can kill the server
+  environment:
+    LOG_CHANNEL: stderr
+    DB_URL: postgresql://postgres:${POSTGRES_PASSWORD:-local-demo-only}@db:5432/resumeup
+    # A slow disk, small pieces and a button that kills the server. For the demo page only.
+    UPLOAD_DEMO: "true"
+    UPLOAD_PIECE: "524288"
+  volumes:
+    - uploads:/app/storage/uploads
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: resumeup
+      # Local demo only. The port is not published outside this compose network.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-demo-only}
+    volumes:
+      - ledger:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: during first-time setup the server answers only on its socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d resumeup"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  server:
+    <<: *app
+    command: ["sh", "-c", "php artisan migrate --force && php artisan demo:seed && exec php -d zend.assertions=-1 artisan uploads:serve --host=0.0.0.0"]
+    restart: on-failure
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8306:8306" # no sign-in, so local only
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8306/health') === false ? 1 : 0);"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  worker:
+    <<: *app
+    command: ["php", "artisan", "uploads:work"]
+    restart: on-failure
+    depends_on:
+      server:
+        condition: service_healthy
+
+volumes:
+  ledger:
+  uploads:

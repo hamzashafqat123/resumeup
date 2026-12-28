@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Only for the tests: the official tus client that they run against the server. The demo page has its own copy in public/.",
+  "devDependencies": {
+    "tus-js-client": "4.3.1"
+  }
+}
